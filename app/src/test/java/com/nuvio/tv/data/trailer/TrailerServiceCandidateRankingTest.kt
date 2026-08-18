@@ -11,7 +11,7 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
-import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -75,7 +75,7 @@ class TrailerServiceCandidateRankingTest {
         val tmdbApi = mockk<TmdbApi>()
         val extractor = mockk<InAppYouTubeExtractor>(relaxed = true)
         val tmdbSettingsDataStore = mockk<TmdbSettingsDataStore> {
-            every { settings } returns flowOf(TmdbSettings(language = "en", useTrailers = true))
+            every { settings } returns MutableStateFlow(TmdbSettings(language = "en", useTrailers = true))
         }
         val tmdbService = mockk<TmdbService> {
             every { apiKey() } returns "tmdb-key"

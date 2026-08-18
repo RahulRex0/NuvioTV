@@ -139,6 +139,7 @@ class SearchViewModelConcurrencyTest {
             searchHistoryDataStore = history,
             watchProgressRepository = watchProgress,
             watchedSeriesStateHolder = watchedSeries,
+            metaRepository = mockk(relaxed = true),
             posterOptions = mockk<PosterOptionsController>(relaxed = true),
             context = mockk<Context>(relaxed = true)
         )
