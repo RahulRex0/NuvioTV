@@ -191,8 +191,7 @@ class TrailerService(
             Log.d(
                 TAG,
                 "TMDB selected candidate: type=${candidate.type.orEmpty()} " +
-                    "size=${candidate.size ?: 0} official=${candidate.official == true} " +
-                    "language=${candidate.iso6391.orEmpty()} key=${obfuscateYoutubeKey(key)}"
+                    "official=${candidate.official == true} key=${obfuscateYoutubeKey(key)}"
             )
 
             val youtubeUrl = "https://www.youtube.com/watch?v=$key"
@@ -499,8 +498,8 @@ internal fun rankTmdbVideoCandidates(results: List<TmdbVideoResult>): List<TmdbV
         }
         .sortedWith(
             compareBy<TmdbVideoResult> { videoTypePriority(it.type) }
-                .thenByDescending { it.size ?: 0 }
                 .thenBy { if (it.official == true) 0 else 1 }
+                .thenByDescending { it.size ?: 0 }
                 .thenByDescending { parsePublishedAtEpoch(it.publishedAt) }
         )
         .toList()

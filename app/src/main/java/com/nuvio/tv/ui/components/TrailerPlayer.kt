@@ -1,6 +1,5 @@
 package com.nuvio.tv.ui.components
 
-import android.util.Log
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -36,11 +35,8 @@ import com.nuvio.tv.data.trailer.YoutubeChunkedDataSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import android.view.LayoutInflater
-import com.nuvio.tv.BuildConfig
 import com.nuvio.tv.R
 import kotlinx.coroutines.delay
-
-private const val TAG = "TrailerPlayer"
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
@@ -180,31 +176,6 @@ fun TrailerPlayer(
             override fun onRenderedFirstFrame() {
                 hasRenderedFirstFrame = true
                 currentOnFirstFrameRendered()
-            }
-
-            override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
-                if (BuildConfig.IS_DEBUG_BUILD && videoSize.width > 0 && videoSize.height > 0) {
-                    Log.d(TAG, "Rendered trailer resolution: ${videoSize.width}x${videoSize.height}")
-                }
-            }
-
-            override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
-                if (!BuildConfig.IS_DEBUG_BUILD) return
-                tracks.groups
-                    .filter { it.type == C.TRACK_TYPE_VIDEO }
-                    .forEachIndexed { groupIndex, group ->
-                        for (trackIndex in 0 until group.length) {
-                            val format = group.getTrackFormat(trackIndex)
-                            Log.d(
-                                TAG,
-                                "Trailer video track: group=$groupIndex index=$trackIndex " +
-                                    "selected=${group.isTrackSelected(trackIndex)} " +
-                                    "supported=${group.isTrackSupported(trackIndex)} " +
-                                    "size=${format.width}x${format.height} bitrate=${format.bitrate} " +
-                                    "mime=${format.sampleMimeType} codecs=${format.codecs}"
-                            )
-                        }
-                    }
             }
         }
         val observer = LifecycleEventObserver { _, event ->

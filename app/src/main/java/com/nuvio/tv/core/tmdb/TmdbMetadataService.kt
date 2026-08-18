@@ -485,7 +485,6 @@ class TmdbMetadataService(
             }
             .sortedWith(
                 compareBy<TmdbVideoResult> { typePriority(it.type) }
-                    .thenByDescending { it.size ?: 0 }
                     .thenByDescending { it.official == true }
                     .thenByDescending { it.publishedAt.orEmpty() }
             )
