@@ -191,7 +191,8 @@ class TrailerService(
             Log.d(
                 TAG,
                 "TMDB selected candidate: type=${candidate.type.orEmpty()} " +
-                    "official=${candidate.official == true} key=${obfuscateYoutubeKey(key)}"
+                    "size=${candidate.size ?: 0} official=${candidate.official == true} " +
+                    "language=${candidate.iso6391.orEmpty()} key=${obfuscateYoutubeKey(key)}"
             )
 
             val youtubeUrl = "https://www.youtube.com/watch?v=$key"

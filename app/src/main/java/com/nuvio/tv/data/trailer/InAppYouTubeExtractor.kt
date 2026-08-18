@@ -18,7 +18,9 @@ import okhttp3.Headers
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.net.URI
 import java.net.URL
+import java.net.URLDecoder
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
@@ -27,11 +29,10 @@ import javax.inject.Singleton
 private const val TAG = "InAppYouTubeExtractor"
 private const val EXTRACTOR_TIMEOUT_MS = 30_000L
 private const val MAX_ADAPTIVE_VIDEO_PROBES = 4
+private const val MAX_ADAPTIVE_AUDIO_PROBES = 3
 private const val DEFAULT_USER_AGENT =
     "Mozilla/5.0 (Linux; Android 12; Android TV) AppleWebKit/537.36 " +
         "(KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
-private const val PREFERRED_SEPARATE_CLIENT = "android_vr"
-
 private val VIDEO_ID_REGEX = Regex("^[a-zA-Z0-9_-]{11}$")
 private val API_KEY_REGEX = Regex("\"INNERTUBE_API_KEY\":\"([^\"]+)\"")
 private val VISITOR_DATA_REGEX = Regex("\"VISITOR_DATA\":\"([^\"]+)\"")
@@ -51,7 +52,7 @@ private data class WatchConfig(
     val visitorData: String?
 )
 
-private data class StreamCandidate(
+internal data class StreamCandidate(
     val client: String,
     val priority: Int,
     val url: String,
@@ -60,7 +61,18 @@ private data class StreamCandidate(
     val itag: String,
     val height: Int,
     val fps: Int,
-    val ext: String
+    val ext: String,
+    val mimeType: String = ""
+)
+
+internal data class ResolvedStreamCandidate(
+    val candidate: StreamCandidate,
+    val resolvedUrl: String
+)
+
+internal data class ResolvedAdaptivePair(
+    val video: ResolvedStreamCandidate,
+    val audio: ResolvedStreamCandidate
 )
 
 private data class ManifestBestVariant(
@@ -344,7 +356,8 @@ class InAppYouTubeExtractor @Inject constructor() {
                         itag = format.stringValue("itag").orEmpty(),
                         height = height,
                         fps = fps,
-                        ext = if (mimeType.contains("webm")) "webm" else "mp4"
+                        ext = if (mimeType.contains("webm")) "webm" else "mp4",
+                        mimeType = mimeType
                     )
                 }
 
@@ -372,7 +385,8 @@ class InAppYouTubeExtractor @Inject constructor() {
                             itag = format.stringValue("itag").orEmpty(),
                             height = height,
                             fps = fps,
-                            ext = if (mimeType.contains("webm")) "webm" else "mp4"
+                            ext = if (mimeType.contains("webm")) "webm" else "mp4",
+                            mimeType = mimeType
                         )
                     } else if (hasAudio) {
                         val bitrate = format.numberValue("bitrate")
@@ -389,7 +403,8 @@ class InAppYouTubeExtractor @Inject constructor() {
                             itag = format.stringValue("itag").orEmpty(),
                             height = 0,
                             fps = 0,
-                            ext = if (mimeType.contains("webm")) "webm" else "m4a"
+                            ext = if (mimeType.contains("webm")) "webm" else "m4a",
+                            mimeType = mimeType
                         )
                     }
                 }
@@ -439,34 +454,53 @@ class InAppYouTubeExtractor @Inject constructor() {
         }
 
         val bestProgressive = sortCandidates(progressive).firstOrNull()
-        val bestVideo = pickBestForClient(adaptiveVideo, PREFERRED_SEPARATE_CLIENT)
-        val bestAudio = pickBestForClient(adaptiveAudio, PREFERRED_SEPARATE_CLIENT)
-        // Preserve the preferred-client first choice, then try globally ranked fallbacks.
-        val adaptiveVideoUrls = listOfNotNull(bestVideo?.url)
-            .plus(sortCandidates(adaptiveVideo).map { it.url })
-            .distinct()
 
-        // Try adaptive video + audio first (best quality, separate streams)
+        // Try globally ranked adaptive video first, retaining the winning client so
+        // the matching audio stream can be preferred.
         kotlinx.coroutines.yield()
-        val resolvedVideo = firstResolvedUrl(
-            candidates = adaptiveVideoUrls,
-            maxAttempts = MAX_ADAPTIVE_VIDEO_PROBES,
+        val resolvedPair = resolveBestAdaptivePair(
+            videoCandidates = adaptiveVideo,
+            audioCandidates = adaptiveAudio,
+            maxVideoAttempts = MAX_ADAPTIVE_VIDEO_PROBES,
+            maxAudioAttempts = MAX_ADAPTIVE_AUDIO_PROBES,
             resolve = ::resolveReachableUrl
         )
-        val resolvedAudio = if (resolvedVideo != null) bestAudio?.url?.let { resolveReachableUrl(it) } else null
 
-        if (resolvedVideo != null) {
-            return TrailerPlaybackSource(videoUrl = resolvedVideo, audioUrl = resolvedAudio)
+        if (resolvedPair != null) {
+            val selected = resolvedPair.video.candidate
+            val selectedAudio = resolvedPair.audio.candidate
+            Log.d(
+                TAG,
+                "Selected adaptive stream: client=${selected.client} itag=${selected.itag} " +
+                    "height=${selected.height} fps=${selected.fps} ext=${selected.ext} " +
+                    "mime=${selected.mimeType} audioClient=${selectedAudio.client} " +
+                    "audioItag=${selectedAudio.itag}"
+            )
+            return TrailerPlaybackSource(
+                videoUrl = resolvedPair.video.resolvedUrl,
+                audioUrl = resolvedPair.audio.resolvedUrl
+            )
         }
 
         // Adaptive failed (403) — fall back to HLS manifest (1080p, always works for COPPA/kids content)
         if (bestManifest != null) {
+            Log.d(
+                TAG,
+                "Selected HLS stream: client=${bestManifest.client} height=${bestManifest.height} " +
+                    "bandwidth=${bestManifest.bandwidth}"
+            )
             return TrailerPlaybackSource(videoUrl = bestManifest.manifestUrl, audioUrl = null)
         }
 
         // No HLS available — try progressive (combined video+audio, usually low quality)
         val resolvedProgressive = bestProgressive?.url?.let { resolveReachableUrl(it) }
         if (resolvedProgressive != null) {
+            Log.d(
+                TAG,
+                "Selected progressive stream: client=${bestProgressive.client} " +
+                    "itag=${bestProgressive.itag} height=${bestProgressive.height} " +
+                    "fps=${bestProgressive.fps} ext=${bestProgressive.ext}"
+            )
             return TrailerPlaybackSource(videoUrl = resolvedProgressive, audioUrl = null)
         }
 
@@ -708,12 +742,68 @@ class InAppYouTubeExtractor @Inject constructor() {
         }
     }
 
-    private fun pickBestForClient(items: List<StreamCandidate>, clientKey: String): StreamCandidate? {
-        val sameClient = items.filter { it.client == clientKey }
-        if (sameClient.isNotEmpty()) {
-            return sortCandidates(sameClient).firstOrNull()
+    internal suspend fun resolveBestAdaptivePair(
+        videoCandidates: List<StreamCandidate>,
+        audioCandidates: List<StreamCandidate>,
+        maxVideoAttempts: Int,
+        maxAudioAttempts: Int,
+        resolve: suspend (String) -> String?
+    ): ResolvedAdaptivePair? {
+        if (videoCandidates.isEmpty() || audioCandidates.isEmpty()) return null
+
+        val rankedVideoCandidates = sortCandidates(videoCandidates)
+            .distinctBy { it.url }
+        val resolvedUrlCache = mutableMapOf<String, String?>()
+        val resolvedAudioByClient = mutableMapOf<String, ResolvedStreamCandidate?>()
+
+        suspend fun resolveOnce(url: String): String? {
+            if (resolvedUrlCache.containsKey(url)) {
+                return resolvedUrlCache[url]
+            }
+            return resolve(url).also { resolvedUrlCache[url] = it }
         }
-        return sortCandidates(items).firstOrNull()
+
+        suspend fun resolveAudioForClient(client: String): ResolvedStreamCandidate? {
+            if (resolvedAudioByClient.containsKey(client)) {
+                return resolvedAudioByClient[client]
+            }
+
+            val sameClientCandidates = sortCandidates(audioCandidates.filter { it.client == client })
+            val rankedAudioCandidates = if (sameClientCandidates.isNotEmpty()) {
+                sameClientCandidates
+            } else {
+                sortCandidates(audioCandidates)
+            }.distinctBy { it.url }
+
+            var resolvedAudio: ResolvedStreamCandidate? = null
+            for (audioCandidate in rankedAudioCandidates.take(maxAudioAttempts)) {
+                val resolvedUrl = resolveOnce(audioCandidate.url) ?: continue
+                resolvedAudio = ResolvedStreamCandidate(
+                    candidate = audioCandidate,
+                    resolvedUrl = resolvedUrl
+                )
+                break
+            }
+            resolvedAudioByClient[client] = resolvedAudio
+            return resolvedAudio
+        }
+
+        var videoAttempts = 0
+        for (candidate in rankedVideoCandidates) {
+            if (videoAttempts >= maxVideoAttempts) break
+            val resolvedAudio = resolveAudioForClient(candidate.client) ?: continue
+            videoAttempts++
+            val resolvedVideoUrl = resolveOnce(candidate.url) ?: continue
+            return ResolvedAdaptivePair(
+                video = ResolvedStreamCandidate(
+                    candidate = candidate,
+                    resolvedUrl = resolvedVideoUrl
+                ),
+                audio = resolvedAudio
+            )
+        }
+
+        return null
     }
 
     /**
@@ -721,11 +811,34 @@ class InAppYouTubeExtractor @Inject constructor() {
      * Returns null if no CDN node responds successfully (all return 403/timeout).
      */
     private suspend fun resolveReachableUrl(url: String): String? {
+        return resolveReachableGoogleVideoUrl(url) { candidate ->
+            isUrlReachable(candidate)
+        }
+    }
+
+    internal suspend fun resolveReachableGoogleVideoUrl(
+        url: String,
+        isReachable: suspend (String) -> Boolean
+    ): String? {
         if (!url.contains("googlevideo.com")) return url
-        val uri = Uri.parse(url)
-        val mnParam = uri.getQueryParameter("mn") ?: return url
-        val servers = mnParam.split(",").map { it.trim() }.filter { it.isNotBlank() }
-        if (servers.size < 2) return url
+        val uri = runCatching { URI(url) }.getOrNull()
+            ?: return if (isReachable(url)) url else null
+        val mnParam = uri.rawQuery
+            .orEmpty()
+            .split("&")
+            .firstNotNullOfOrNull { entry ->
+                val separator = entry.indexOf('=')
+                if (separator <= 0 || entry.substring(0, separator) != "mn") {
+                    null
+                } else {
+                    URLDecoder.decode(entry.substring(separator + 1), Charsets.UTF_8.name())
+                }
+            }
+        val servers = mnParam
+            .orEmpty()
+            .split(",")
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
 
         val candidates = mutableListOf(url)
         for (server in servers) {
@@ -743,14 +856,14 @@ class InAppYouTubeExtractor @Inject constructor() {
 
         if (candidates.size == 1) {
             // Single candidate — verify it's reachable
-            return if (isUrlReachable(candidates[0])) candidates[0] else null
+            return if (isReachable(candidates[0])) candidates[0] else null
         }
 
         val result = CompletableDeferred<String>()
         val probeScope = CoroutineScope(Dispatchers.IO)
         candidates.forEach { candidate ->
             probeScope.launch {
-                val reachable = isUrlReachable(candidate)
+                val reachable = isReachable(candidate)
                 if (reachable) result.complete(candidate)
             }
         }
@@ -840,17 +953,6 @@ class InAppYouTubeExtractor @Inject constructor() {
         }
         return headers.build()
     }
-}
-
-internal suspend fun firstResolvedUrl(
-    candidates: Iterable<String>,
-    maxAttempts: Int,
-    resolve: suspend (String) -> String?
-): String? {
-    for (candidate in candidates.take(maxAttempts)) {
-        resolve(candidate)?.let { return it }
-    }
-    return null
 }
 
 private data class RequestResponse(

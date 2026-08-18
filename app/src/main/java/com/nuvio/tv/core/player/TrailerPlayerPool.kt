@@ -149,10 +149,9 @@ class TrailerPlayerPool @Inject constructor(
         val trackSelector = DefaultTrackSelector(context).apply {
             setParameters(
                 buildUponParameters()
-                    .setMaxVideoSizeSd()
                     .clearVideoSizeConstraints()
+                    .clearViewportSizeConstraints()
                     .setForceHighestSupportedBitrate(true)
-                    .setMaxVideoSize(Integer.MAX_VALUE, Integer.MAX_VALUE)
             )
         }
         return ExoPlayer.Builder(context)

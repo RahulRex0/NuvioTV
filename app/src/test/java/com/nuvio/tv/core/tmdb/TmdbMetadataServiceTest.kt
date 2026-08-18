@@ -15,6 +15,7 @@ import com.nuvio.tv.data.remote.api.TmdbNetwork
 import com.nuvio.tv.data.remote.api.TmdbNetworkDetailsResponse
 import com.nuvio.tv.data.remote.api.TmdbSeasonResponse
 import com.nuvio.tv.data.remote.api.TmdbTvContentRatingsResponse
+import com.nuvio.tv.data.remote.api.TmdbVideoResult
 import com.nuvio.tv.data.remote.api.TmdbVideosResponse
 import com.nuvio.tv.domain.model.ContentType
 import io.mockk.coEvery
@@ -37,6 +38,53 @@ import java.util.concurrent.atomic.AtomicInteger
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class TmdbMetadataServiceTest {
+
+    @Test
+    fun `fetchEnrichment orders same-type trailers by resolution before official status`() = runTest {
+        val api = mockk<TmdbApi>()
+        coEvery { api.getMovieDetails(any(), any(), any()) } returns Response.success(
+            TmdbDetailsResponse(id = 10)
+        )
+        coEvery { api.getMovieCredits(any(), any(), any()) } returns Response.success(TmdbCreditsResponse())
+        coEvery { api.getMovieImages(any(), any(), any()) } returns Response.success(TmdbImagesResponse())
+        coEvery { api.getMovieReleaseDates(any(), any()) } returns Response.success(TmdbMovieReleaseDatesResponse())
+        coEvery { api.getMovieVideos(any(), any(), "en-US") } returns Response.success(
+            TmdbVideosResponse(
+                id = 10,
+                results = listOf(
+                    TmdbVideoResult(
+                        key = "lowres00001",
+                        site = "YouTube",
+                        size = 480,
+                        type = "Trailer",
+                        official = true,
+                        publishedAt = "2026-08-01T00:00:00Z"
+                    ),
+                    TmdbVideoResult(
+                        key = "highres0001",
+                        site = "YouTube",
+                        size = 2160,
+                        type = "Trailer",
+                        official = false,
+                        publishedAt = "2025-08-01T00:00:00Z"
+                    )
+                )
+            )
+        )
+
+        val service = TmdbMetadataService(api)
+
+        val enrichment = service.fetchEnrichment(
+            tmdbId = "10",
+            contentType = ContentType.MOVIE,
+            language = "en-US"
+        )
+
+        assertEquals(
+            listOf("highres0001", "lowres00001"),
+            enrichment?.trailers?.map { it.ytId }
+        )
+    }
 
     @Test
     fun `fetchEnrichment maps tmdb ids onto production and network companies`() = runTest {
