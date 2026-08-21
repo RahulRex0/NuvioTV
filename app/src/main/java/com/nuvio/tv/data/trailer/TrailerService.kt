@@ -294,20 +294,26 @@ class TrailerService(
 
     private suspend fun fetchTmdbMovieVideos(tmdbId: Int, preferredLanguage: String): List<TmdbVideoResult> {
         val localized = fetchTmdbMovieVideosOnce(tmdbId, preferredLanguage)
-        if (localized.isNotEmpty() || preferredLanguage.equals(TMDB_TRAILER_FALLBACK_LANGUAGE, ignoreCase = true)) {
+        if (preferredLanguage.equals(TMDB_TRAILER_FALLBACK_LANGUAGE, ignoreCase = true)) {
             return localized
         }
-        Log.d(TAG, "TMDB movie videos localized miss for $tmdbId ($preferredLanguage), retrying $TMDB_TRAILER_FALLBACK_LANGUAGE")
-        return fetchTmdbMovieVideosOnce(tmdbId, TMDB_TRAILER_FALLBACK_LANGUAGE)
+        // The user's TMDB metadata language can differ from the language they
+        // want trailers in. Always fetch English candidates too so ranking can
+        // prefer them, rather than settling for whichever language happens to
+        // have any upload at all. See rankTmdbVideoCandidates.
+        Log.d(TAG, "TMDB movie videos: fetching $TMDB_TRAILER_FALLBACK_LANGUAGE alongside $preferredLanguage for $tmdbId")
+        val english = fetchTmdbMovieVideosOnce(tmdbId, TMDB_TRAILER_FALLBACK_LANGUAGE)
+        return localized + english
     }
 
     private suspend fun fetchTmdbTvVideos(tmdbId: Int, preferredLanguage: String): List<TmdbVideoResult> {
         val localized = fetchTmdbTvVideosOnce(tmdbId, preferredLanguage)
-        if (localized.isNotEmpty() || preferredLanguage.equals(TMDB_TRAILER_FALLBACK_LANGUAGE, ignoreCase = true)) {
+        if (preferredLanguage.equals(TMDB_TRAILER_FALLBACK_LANGUAGE, ignoreCase = true)) {
             return localized
         }
-        Log.d(TAG, "TMDB tv videos localized miss for $tmdbId ($preferredLanguage), retrying $TMDB_TRAILER_FALLBACK_LANGUAGE")
-        return fetchTmdbTvVideosOnce(tmdbId, TMDB_TRAILER_FALLBACK_LANGUAGE)
+        Log.d(TAG, "TMDB tv videos: fetching $TMDB_TRAILER_FALLBACK_LANGUAGE alongside $preferredLanguage for $tmdbId")
+        val english = fetchTmdbTvVideosOnce(tmdbId, TMDB_TRAILER_FALLBACK_LANGUAGE)
+        return localized + english
     }
 
     private suspend fun fetchTmdbMovieVideosOnce(tmdbId: Int, language: String): List<TmdbVideoResult> {
@@ -496,8 +502,10 @@ internal fun rankTmdbVideoCandidates(results: List<TmdbVideoResult>): List<TmdbV
             val normalizedType = it.type?.trim()?.lowercase()
             normalizedType == "trailer" || normalizedType == "teaser"
         }
+        .distinctBy { it.key }
         .sortedWith(
             compareBy<TmdbVideoResult> { videoTypePriority(it.type) }
+                .thenBy { if (it.iso6391.equals("en", ignoreCase = true)) 0 else 1 }
                 .thenByDescending { it.size ?: 0 }
                 .thenBy { if (it.official == true) 0 else 1 }
                 .thenByDescending { parsePublishedAtEpoch(it.publishedAt) }
