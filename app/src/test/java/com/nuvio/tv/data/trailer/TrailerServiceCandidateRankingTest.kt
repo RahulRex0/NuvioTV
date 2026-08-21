@@ -70,7 +70,7 @@ class TrailerServiceCandidateRankingTest {
     }
 
     @Test
-    fun `english outranks higher resolution non-english candidate within the same type`() {
+    fun `default english preference outranks higher resolution non-matching-language candidate`() {
         val higherResolutionForeign = youtubeVideo(
             key = FOREIGN_KEY,
             size = 2160,
@@ -95,7 +95,33 @@ class TrailerServiceCandidateRankingTest {
     }
 
     @Test
-    fun `english trailer is selected even when the tmdb language setting is not english`() = runTest {
+    fun `ranking prefers the requested language over a higher resolution english upload`() {
+        val matchingLanguage = youtubeVideo(
+            key = FOREIGN_KEY,
+            size = 1080,
+            official = true,
+            iso6391 = "hi"
+        )
+        val higherResolutionEnglish = youtubeVideo(
+            key = HIGH_RESOLUTION_KEY,
+            size = 2160,
+            official = true,
+            iso6391 = "en"
+        )
+
+        val ranked = rankTmdbVideoCandidates(
+            listOf(higherResolutionEnglish, matchingLanguage),
+            preferredLanguageCode = "hi"
+        )
+
+        assertEquals(
+            listOf(FOREIGN_KEY, HIGH_RESOLUTION_KEY),
+            ranked.map { it.key }
+        )
+    }
+
+    @Test
+    fun `trailer selection follows the tmdb enrichment language setting`() = runTest {
         val trailerApi = mockk<TrailerApi>(relaxed = true)
         val tmdbApi = mockk<TmdbApi>()
         val extractor = mockk<InAppYouTubeExtractor>(relaxed = true)
@@ -111,10 +137,52 @@ class TrailerServiceCandidateRankingTest {
             TmdbVideosResponse(
                 id = 123,
                 results = listOf(
-                    youtubeVideo(key = FOREIGN_KEY, size = 2160, official = true, iso6391 = "hi")
+                    youtubeVideo(key = FOREIGN_KEY, size = 1080, official = true, iso6391 = "hi")
                 )
             )
         )
+        coEvery {
+            tmdbApi.getMovieVideos(movieId = 123, apiKey = "tmdb-key", language = "en-US")
+        } returns Response.success(
+            TmdbVideosResponse(
+                id = 123,
+                results = listOf(
+                    youtubeVideo(key = HIGH_RESOLUTION_KEY, size = 2160, official = true, iso6391 = "en")
+                )
+            )
+        )
+        val service = TrailerService(
+            trailerApi = trailerApi,
+            tmdbApi = tmdbApi,
+            inAppYouTubeExtractor = extractor,
+            tmdbSettingsDataStore = tmdbSettingsDataStore,
+            tmdbService = tmdbService
+        )
+
+        val result = service.getExternalTrailerUrl(tmdbId = "123", type = "movie")
+
+        // The Hindi upload wins even though the English one is higher resolution,
+        // because the user's TMDB enrichment language is set to Hindi.
+        assertEquals("https://www.youtube.com/watch?v=$FOREIGN_KEY", result)
+        coVerify(exactly = 1) {
+            tmdbApi.getMovieVideos(movieId = 123, apiKey = "tmdb-key", language = "hi")
+        }
+    }
+
+    @Test
+    fun `falls back to english when the tmdb language setting has no trailer available`() = runTest {
+        val trailerApi = mockk<TrailerApi>(relaxed = true)
+        val tmdbApi = mockk<TmdbApi>()
+        val extractor = mockk<InAppYouTubeExtractor>(relaxed = true)
+        val tmdbSettingsDataStore = mockk<TmdbSettingsDataStore> {
+            every { settings } returns MutableStateFlow(TmdbSettings(language = "hi", useTrailers = true))
+        }
+        val tmdbService = mockk<TmdbService> {
+            every { apiKey() } returns "tmdb-key"
+        }
+        coEvery {
+            tmdbApi.getMovieVideos(movieId = 123, apiKey = "tmdb-key", language = "hi")
+        } returns Response.success(TmdbVideosResponse(id = 123, results = emptyList()))
         coEvery {
             tmdbApi.getMovieVideos(movieId = 123, apiKey = "tmdb-key", language = "en-US")
         } returns Response.success(
@@ -136,12 +204,6 @@ class TrailerServiceCandidateRankingTest {
         val result = service.getExternalTrailerUrl(tmdbId = "123", type = "movie")
 
         assertEquals("https://www.youtube.com/watch?v=$HIGH_RESOLUTION_KEY", result)
-        coVerify(exactly = 1) {
-            tmdbApi.getMovieVideos(movieId = 123, apiKey = "tmdb-key", language = "hi")
-        }
-        coVerify(exactly = 1) {
-            tmdbApi.getMovieVideos(movieId = 123, apiKey = "tmdb-key", language = "en-US")
-        }
     }
 
     @Test

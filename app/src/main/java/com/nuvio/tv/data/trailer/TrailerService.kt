@@ -150,7 +150,7 @@ class TrailerService(
             "tv" -> fetchTmdbTvVideos(numericTmdbId, tmdbLanguage)
             else -> fetchTmdbMovieVideos(numericTmdbId, tmdbLanguage) + fetchTmdbTvVideos(numericTmdbId, tmdbLanguage)
         }
-        rankTmdbVideoCandidates(tmdbResults)
+        rankTmdbVideoCandidates(tmdbResults, preferredLanguageCode = tmdbLanguage)
             .firstOrNull()
             ?.key
             ?.trim()
@@ -182,7 +182,7 @@ class TrailerService(
             else -> fetchTmdbMovieVideos(numericTmdbId, tmdbLanguage) + fetchTmdbTvVideos(numericTmdbId, tmdbLanguage)
         }
 
-        val candidates = rankTmdbVideoCandidates(tmdbResults)
+        val candidates = rankTmdbVideoCandidates(tmdbResults, preferredLanguageCode = tmdbLanguage)
         Log.d(TAG, "TMDB candidate count: ${candidates.size}")
 
         for (candidate in candidates) {
@@ -493,7 +493,26 @@ internal fun normalizeTmdbMediaType(type: String?): String? {
     }
 }
 
-internal fun rankTmdbVideoCandidates(results: List<TmdbVideoResult>): List<TmdbVideoResult> {
+/**
+ * Ranks candidates for the user's chosen TMDB trailer language first (e.g. "en-US",
+ * "fr-FR"), falling back to English as a safety net when nothing matches that
+ * language, and only then to whatever else is available.
+ */
+internal fun rankTmdbVideoCandidates(
+    results: List<TmdbVideoResult>,
+    preferredLanguageCode: String = TMDB_TRAILER_FALLBACK_LANGUAGE
+): List<TmdbVideoResult> {
+    val preferredLanguage = preferredLanguageCode.substringBefore('-').lowercase()
+
+    fun languageRank(iso6391: String?): Int {
+        val lang = iso6391?.trim()?.lowercase()
+        return when {
+            lang == preferredLanguage -> 0
+            lang == "en" -> 1
+            else -> 2
+        }
+    }
+
     return results
         .asSequence()
         .filter { (it.site ?: "").equals("YouTube", ignoreCase = true) }
@@ -505,7 +524,7 @@ internal fun rankTmdbVideoCandidates(results: List<TmdbVideoResult>): List<TmdbV
         .distinctBy { it.key }
         .sortedWith(
             compareBy<TmdbVideoResult> { videoTypePriority(it.type) }
-                .thenBy { if (it.iso6391.equals("en", ignoreCase = true)) 0 else 1 }
+                .thenBy { languageRank(it.iso6391) }
                 .thenByDescending { it.size ?: 0 }
                 .thenBy { if (it.official == true) 0 else 1 }
                 .thenByDescending { parsePublishedAtEpoch(it.publishedAt) }
